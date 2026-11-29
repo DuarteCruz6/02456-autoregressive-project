@@ -19,6 +19,19 @@ class RNNLM(nn.Module):
         self.drop = nn.Dropout(dropout)
         self.head = nn.Linear(hidden_dim, vocab_size)
 
-    def forward(self, x):
+    @property
+    def hidden_size(self):
+        # width of what features() returns
+        return self.rnn.hidden_size
+
+    def features(self, x):
         out, _ = self.rnn(self.embed(x))   # final state unused: we always feed whole sequences
-        return self.head(self.drop(out))
+        return out
+
+    def forward(self, x):
+        return self.head(self.drop(self.features(x)))
+
+    def step(self, x_t, state=None):
+        out, new_state = self.rnn(self.embed(x_t.unsqueeze(1)), state)  # (B, 1, hidden_dim)
+        h = out[:, 0]
+        return self.head(self.drop(h)), h, new_state

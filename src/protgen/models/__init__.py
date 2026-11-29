@@ -1,5 +1,6 @@
 """All models take token ids (B, T) and return logits (B, T, vocab_size)."""
 
+from .classifier import HEAD_KINDS, FamilyHead, head_loss, valid_positions
 from .mlp import MLPLM
 from .rnn import RNNLM
 from .transformer import TransformerLM
@@ -32,6 +33,12 @@ def build_model(name, vocab_size, **kwargs):
     return RNNLM(vocab_size, cell=name, **kwargs)
 
 
-__all__ = ["MODEL_NAMES", "CONDITIONAL_MODEL_NAMES", "MLPLM", "RNNLM", "TransformerLM",
-           "ConditionalMLP", "ConditionalRNNLM", "ConditionalTransformerLM", "build_model"]
+def build_head(hidden_size: int, num_classes: int = 3, **kwargs) -> FamilyHead:
+    """Build a family classification head."""
+    return FamilyHead(hidden_size, num_classes, **kwargs)
 
+
+__all__ = ["HEAD_KINDS", "MODEL_NAMES", "CONDITIONAL_MODEL_NAMES", "FamilyHead", "MLPLM", 
+           "RNNLM", "TransformerLM", "ConditionalMLP", "ConditionalRNNLM", 
+           "ConditionalTransformerLM", "build_model", "build_head", "head_loss", 
+           "valid_positions"]

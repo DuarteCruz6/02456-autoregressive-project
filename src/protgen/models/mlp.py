@@ -33,9 +33,17 @@ class MLPLM(nn.Module):
         layers.append(nn.Linear(in_dim, vocab_size))
         self.net = nn.Sequential(*layers)
 
-    def forward(self, x):
+    @property
+    def hidden_size(self):
+        # width of what features() returns (input width of the final layer)
+        return self.net[-1].in_features
+
+    def features(self, x):
         # left-pad so early positions still get a full window; the window at t ends at t,
         # so the model never sees t+1
         padded = F.pad(x, (self.context - 1, 0), value=0)
         windows = padded.unfold(dimension=1, size=self.context, step=1)  # (B, T, context)
-        return self.net(one_hot_context(windows))
+        return self.net[:-1](one_hot_context(windows))
+
+    def forward(self, x):
+        return self.net[-1](self.features(x))
