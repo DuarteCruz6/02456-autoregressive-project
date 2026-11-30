@@ -193,7 +193,7 @@ Python entry points run anywhere, the shell scripts in `hpc/` are how you run th
 | In `hpc/` | How you run it | What it is |
 |---|---|---|
 | `setup_env.sh` | `bash hpc/setup_env.sh` | one-time setup: installs uv and the environment, downloads the ESMFold weights (~8 GB). Run it from the login node - it only downloads, so it needs the network and no GPU |
-| `train.sh` | `bsub < hpc/train.sh` | your training run. Fill in the command at the bottom |
+| `train.sh` | `bsub < hpc/train.sh` | your training run, in four modes (Phase 1, a seeded architecture study, the Phase 2 heads, the guided-sampling lambda sweep). `-env` vars select the work - see below |
 | `eval.sh` | `bsub < hpc/eval.sh` | scores one sample set, structures included - **point `--samples` at your own CSV** |
 | `run_eval.sh` | `bash hpc/run_eval.sh <csv>` | one set, in an interactive GPU session (`sxm2sh`, `voltash`, ...) instead of as a batch job |
 | `env.sh` | sourced by the others | puts uv on the PATH and uv's package cache under `$BLACKHOLE`; not run directly |
@@ -209,6 +209,76 @@ bjobs                                                    # follow them; logs in 
 
 bash hpc/run_eval.sh results/sequences/mock_data.csv      # or one set, interactively
 ```
+
+`hpc/train.sh` does three things: section 1 trains the architectures and samples 256 sequences
+from each, section 2 sweeps hyperparameters on one model, section 3 is the MLP context ablation.
+Which of them run is selected with LSF `-env` variables, all optional:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `MODELS` | `mlp rnn gru lstm transformer` | which architectures section 1 trains |
+| `BEST` | `gru` | which model section 2 sweeps |
+| `SEED` | unset | unset: section 1 trains into `runs/<model>/`, as in Phase 1. Set: it passes `--seed N --run-name <model>_sN`, so each seed gets its own folder |
+| `SWEEP` | `1`, or `0` when `SEED` is set | run section 2 |
+| `ABLATION` | `1`, or `0` when `SEED` is set | run section 3 |
+| `SAMPLE` | `1`, or `0` when `SEED` is set | run `generate.py` after each section 1 model |
+| `BACKBONE` | unset, and no default | set: head mode instead of sections 1-3 - the seven Phase 2 heads on the frozen generator `runs/<BACKBONE>/best.pt`. Together with `SEED` it is an error, because a seed means the generator's seed in one mode and the head's in the other |
+| `GUIDED` | unset | set, with `BACKBONE`: the guided-sampling lambda sweep instead of any training. Without `BACKBONE`, or together with `SEED`, it is an error |
+| `DRY_RUN` | unset | head and guided mode: print the commands instead of running them |
+
+So `bsub < hpc/train.sh` is unchanged: all three sections, 14 runs, no seed suffix. A seeded
+submission is the 3-seed architecture study instead - 5 runs, no sweep, no ablation, no sampling,
+because its deliverable is `runs/<model>_s<seed>/best.pt` and the validation NLL. One submission
+per seed, each with its own job name and logs so they do not write into one another's:
+
+```bash
+bsub -env "all, SEED=0" -J train_s0 -o hpc/logs/train_s0.out -e hpc/logs/train_s0.err < hpc/train.sh
+bsub -env "all, SEED=1" -J train_s1 -o hpc/logs/train_s1.out -e hpc/logs/train_s1.err < hpc/train.sh
+bsub -env "all, SEED=2" -J train_s2 -o hpc/logs/train_s2.out -e hpc/logs/train_s2.err < hpc/train.sh
+```
+
+A seeded run writes `runs/<name>/.complete` when `train.py` exits 0, and a run that has that
+marker is skipped - so a job killed by the walltime can be resubmitted unchanged and continues
+instead of retraining what already finished. Delete `runs/<name>/` to force a re-run. The marker
+is deliberately not inferred from `best.pt`: `train.py` rewrites that at every improving epoch, so
+a job killed at epoch 20 of 30 leaves a loadable checkpoint that is not the run you asked for.
+
+A `BACKBONE` submission is the third mode: the seven Phase 2 heads - `linear` and `mlp` at seeds
+0/1/2, plus the held-out judge at seed 7 - on one frozen generator, in one job. The heads are tiny
+and the backbone never gets a backward pass, so all seven are about 25 minutes of V100; ask for
+less walltime than the header's `-W 3:00` and it is scheduled sooner:
+
+```bash
+bsub -env "all, BACKBONE=lstm_s0" -W 0:45 -J train_head \
+     -o hpc/logs/train_head.out -e hpc/logs/train_head.err < hpc/train.sh
+
+DRY_RUN=1 BACKBONE=lstm_s0 bash hpc/train.sh   # on the login node: the seven commands, no GPU
+```
+
+`BACKBONE` has no default and is checked before any GPU work: a missing `runs/<BACKBONE>/best.pt`
+exits 1 instead of queueing. The heads use the same `.complete` marker, so a requeued job
+continues. The composition baseline is not in the job - it is a CPU-only fit that wants no GPU
+minutes, so run `uv run python train_head.py --composition-baseline` on the login node.
+
+`GUIDED=1` with a `BACKBONE` is the fourth mode, and the only one that trains nothing: the
+classifier-guidance lambda sweep over all three target families, guided by the linear head
+`runs/<BACKBONE>_head_linear_s0/head.pt` (the judge head never guides). It runs a mandatory timing
+probe first - 16 samples at lambda=1, extrapolated to the full sweep, and anything over 90 minutes
+is a stop-and-investigate - then HU, AcyP and HPr at lambda {0, 0.5, 1, 2, 5} x seeds {0, 1, 2} x
+256, then a lambda=0 cross-family identity check. Generation needs about half the header's
+`-W 3:00`, so ask for less:
+
+```bash
+bsub -env "all, BACKBONE=lstm_s0, GUIDED=1" -W 1:30 -J generate_guided \
+     -o hpc/logs/generate_guided.out -e hpc/logs/generate_guided.err < hpc/train.sh
+
+DRY_RUN=1 GUIDED=1 BACKBONE=lstm_s0 bash hpc/train.sh   # on the login node: the commands, no GPU
+```
+
+It writes `results/sequences/<BACKBONE>_cg_{HU,AcyP,HPr}.csv` plus a `_stats.csv` sidecar each, and
+resumes on the output CSV existing rather than a `.complete` marker, so a requeued job only fills
+in the families that are missing. `SWEEP_FAMILIES`, `LAMS`, `SEEDS`, `NUM`, `OUT_SUFFIX`, `HEAD`
+and `PROBE` narrow it for a rerun of one family or a stretch point.
 
 Training needs no setup beyond `uv sync`; it is folding that needs `setup_env.sh`. `hpc/eval.sh`
 scores the one CSV its `--samples` names, so edit that line and submit it again for each set you
@@ -307,6 +377,7 @@ hpc/               how to run them on the cluster: the #BSUB job scripts, the se
                    shared settings. logs/ is where a job's .out/.err land
 notebooks/         introduction.ipynb - the dataset class in a few cells
 config/            empty: your Hydra config, if you use one
+runs/              gitignored: training output - best.pt, history.csv, the .complete markers.
 results/
   sequences/       sample CSVs (`sequence` column), tracked in git so that they travel to the
                    cluster with the repo. mock_data.csv ships with it
