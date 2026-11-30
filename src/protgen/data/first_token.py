@@ -1,4 +1,4 @@
-"""Vocabulary and input preparation for first-token CFG."""
+# Vocabulary and input preparation for first-token CFG
 
 import torch
 

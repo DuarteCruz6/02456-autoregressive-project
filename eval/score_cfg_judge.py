@@ -1,4 +1,4 @@
-"""Score an evaluated CFG sweep with the Phase 2 judge."""
+# Score an evaluated CFG sweep with the Phase 2 judge
 
 import argparse
 from pathlib import Path

@@ -1,4 +1,4 @@
-"""All models take token ids (B, T) and return logits (B, T, vocab_size)."""
+# All models take token ids (B, T) and return logits (B, T, vocab_size)
 
 from .classifier import HEAD_KINDS, FamilyHead, head_loss, valid_positions
 from .mlp import MLPLM

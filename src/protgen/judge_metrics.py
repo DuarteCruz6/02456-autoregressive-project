@@ -1,6 +1,3 @@
-"""
-score generated sequences with the held-out judge (head B), and the A-B circularity gap
-"""
 
 import numpy as np
 import pandas as pd
@@ -53,6 +50,9 @@ def judge_probabilities(head: FamilyHead, backbone: torch.nn.Module, sequences: 
     tokens, lengths = encode_residues(sequences)
     head = head.to(device)
     backbone = backbone.to(device)
+    features = getattr(backbone, "features", None)
+    if not callable(features):
+        raise TypeError("backbone must provide callable features")
     was_training_head, was_training_backbone = head.training, backbone.training
     head.eval()
     backbone.eval()
@@ -62,7 +62,9 @@ def judge_probabilities(head: FamilyHead, backbone: torch.nn.Module, sequences: 
             for start in range(0, tokens.size(0), batch_size):
                 batch = tokens[start:start + batch_size].to(device)
                 batch_lengths = lengths[start:start + batch_size].to(device)
-                h = backbone.features(batch)
+                h = features(batch)
+                if not isinstance(h, Tensor):
+                    raise TypeError("backbone features must return a tensor")
                 index = batch_lengths.view(-1, 1, 1).expand(-1, 1, h.size(-1))
                 h_at_l = h.gather(1, index).squeeze(1)
                 logits = head(h_at_l)

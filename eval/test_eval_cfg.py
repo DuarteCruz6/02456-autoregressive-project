@@ -11,6 +11,7 @@ import torch
 
 from eval.eval_cfg import compare_families
 from eval.score_cfg_judge import join_evaluation, main as score_cfg_main, summarize
+from protgen.judge_metrics import judge_probabilities
 from protgen.models import FamilyHead, build_model
 
 
@@ -23,6 +24,18 @@ class Finder:
 
 
 class FamilyProxyTests(unittest.TestCase):
+    def test_judge_requires_callable_backbone_features(self):
+        with self.assertRaisesRegex(TypeError, "backbone must provide callable features"):
+            judge_probabilities(FamilyHead(4), torch.nn.Identity(), ["AAA"], device="cpu")
+
+    def test_judge_requires_tensor_features(self):
+        class InvalidBackbone(torch.nn.Module):
+            def features(self, x):
+                return (x,)
+
+        with self.assertRaisesRegex(TypeError, "backbone features must return a tensor"):
+            judge_probabilities(FamilyHead(4), InvalidBackbone(), ["AAA"], device="cpu")
+
     def test_closest_ties_and_unscorable_are_distinct(self):
         finders = {
             "AcyP": Finder({"AAA": 0.9, "CCC": 0.7, "D": float("nan")}),
