@@ -1,18 +1,15 @@
-"""Sample from conditional models with classifier-free guidance (CFG).
+# Sample from conditional models with classifier-free guidance (CFG)
+# Logits = unconditional + guidance_scale * (conditional - unconditional).
 
-    uv run python phase3/generate_cfg.py --run conditional_gru --guidance 1.0
-    uv run python phase3/generate_cfg.py --run conditional_transformer --guidance 2.0 --out results/sequences/transformer_guid2.csv
-    uv run python phase3/generate_cfg.py --run conditional_gru --family 0 --guidance 1.5
-
-Logits = unconditional + guidance_scale * (conditional - unconditional).
-"""
 
 import argparse
+import math
+from collections.abc import Sequence
 import torch
 from pathlib import Path
 from protgen.metrics import write_sequences
 from protgen.models import build_model
-from protgen.data import ProteinDataset, FAMILIES
+from protgen.data import FAMILIES
 
 
 def load_model(run_name, out_dir="runs_conditional", device=None):
@@ -24,7 +21,7 @@ def load_model(run_name, out_dir="runs_conditional", device=None):
     return model.to(device).eval(), checkpoint
 
 
-def sample_guided(model, num_samples, family_id=None, guidance_scale=1.0, max_len=129, 
+def sample_guided(model, num_samples, family_id=None, guidance_scale: float | Sequence[float] = 1.0, max_len=129,
                  temperature=1.0, device="cpu"):
     """Generate with classifier-free guidance.
     
@@ -35,8 +32,6 @@ def sample_guided(model, num_samples, family_id=None, guidance_scale=1.0, max_le
     model.eval()
     
     PAD, BOS, EOS = 0, 1, 2
-    RESIDUE_IDS = set(range(3, 23))
-    
     # Initialize with <BOS>
     x = torch.full((num_samples, 1), BOS, dtype=torch.long, device=device)
     done = torch.zeros(num_samples, dtype=torch.bool, device=device)
@@ -48,7 +43,9 @@ def sample_guided(model, num_samples, family_id=None, guidance_scale=1.0, max_le
     for step in range(max_len - 1):
         with torch.no_grad():
             # Handle guidance_scale as constant or list
-            if hasattr(guidance_scale, '__iter__'):
+            if isinstance(guidance_scale, (int, float)):
+                scale = guidance_scale
+            elif hasattr(guidance_scale, '__iter__'):
                 scale = guidance_scale[step % len(guidance_scale)]
             else:
                 scale = guidance_scale
@@ -107,17 +104,59 @@ def main():
     p.add_argument("--run", required=True, help="folder name under runs_conditional/")
     p.add_argument("--family", type=int, default=None,
                   choices=[0, 1, 2],
-                  help="which family to guide towards (0=AcyP, 1=HPr, 2=HU); default: random")
+                  help="which family to guide towards (0=AcyP, 1=HPr, 2=HU); default: unconditional")
     p.add_argument("--guidance", type=float, default=1.0,
                   help="guidance scale (0=uncond, 1=cond, >1=boosted)")
+    p.add_argument("--scales", type=float, nargs="+", default=None,
+                  help="generate a sweep over these scales into one CSV")
+    p.add_argument("--seeds", type=int, nargs="+", default=None,
+                  help="sampling seeds for a sweep (default: --seed)")
     p.add_argument("--num", type=int, default=256,
-                  help="number of samples to generate")
+                  help="number of samples per setting")
     p.add_argument("--temperature", type=float, default=1.0,
                   help="sampling temperature")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default=None,
-                  help="output CSV (default: results/sequences/<run>_guid<guidance>.csv)")
+                  help="output CSV (defaults differ for single runs and sweeps)")
     args = p.parse_args()
+
+    sweep = args.scales is not None or args.seeds is not None
+    if sweep:
+        if args.family is None:
+            p.error("--family is required for a guidance sweep")
+        scales = args.scales if args.scales is not None else [args.guidance]
+        seeds = args.seeds if args.seeds is not None else [args.seed]
+        if args.num < 1:
+            p.error("--num must be positive")
+        if any(not math.isfinite(scale) for scale in scales):
+            p.error("--scales must contain finite values")
+        if len(set(scales)) != len(scales) or len(set(seeds)) != len(seeds):
+            p.error("duplicate scales or seeds would create duplicate sample IDs")
+
+        family_name = FAMILIES[args.family]
+        out_path = Path(args.out or f"results/sequences/{args.run}_cfg_{family_name}.csv")
+        if out_path.exists():
+            p.error(f"output already exists: {out_path}; choose a different --out")
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        model, _ = load_model(args.run, out_dir="runs_conditional", device=device)
+        rows = []
+        for seed in seeds:
+            for scale in scales:
+                torch.manual_seed(seed)
+                seqs = sample_guided(model, num_samples=args.num, family_id=args.family,
+                                     guidance_scale=scale, temperature=args.temperature, device=device)
+                setting = f"cfg_{family_name}_w{scale}_seed{seed}"
+                rows.extend({
+                    "id": f"{setting}_{i}", "setting": setting, "sequence": sequence,
+                    "target_family": family_name, "guidance": scale, "seed": seed,
+                    "temperature": args.temperature, "truncated": len(sequence) == 128,
+                } for i, sequence in enumerate(seqs))
+                print(f"  {setting}: {len(seqs)} sequences", flush=True)
+
+        out = write_sequences(out_path, rows)
+        print(f"{len(rows)} sequences in {len(scales) * len(seeds)} settings -> {out}")
+        return
     
     torch.manual_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -145,7 +184,7 @@ def main():
     
     # Summary
     lengths = [len(s) for s in seqs]
-    family_name = FAMILIES[args.family] if args.family is not None else "random"
+    family_name = FAMILIES[args.family] if args.family is not None else "unconditional"
     print(f"{len(seqs)} sequences (family={family_name}, guidance={args.guidance})")
     print(f"  → {out}")
     print(f"length: {min(lengths)} / {sum(lengths) / len(lengths):.1f} / {max(lengths)}")

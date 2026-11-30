@@ -1,4 +1,4 @@
-"""RNN with class conditioning for classifier-free guidance."""
+# RNN with class conditioning for classifier-free guidance.
 
 from torch import nn
 import torch
@@ -32,11 +32,8 @@ class ConditionalRNNLM(nn.Module):
         self.head = nn.Linear(hidden_dim, vocab_size)
     
     def forward(self, x, y=None):
-        """Forward pass. If y is None, class embedding is zeroed (unconditional).
-        
-        During training with label_dropout, class embedding is randomly dropped,
-        so the model learns both conditional and unconditional generation.
-        """
+       # Forward pass. If y is None, class embedding is zeroed (unconditional).
+       
         B, T = x.shape
         
         # Token embedding

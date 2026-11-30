@@ -217,16 +217,24 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Evaluation outputs are ignored, with one exception: the sample CSVs in results/sequences/.
+# Evaluation outputs are ignored, except the sample CSVs and Phase 3 notebook's result tables.
 # mock_data.csv ships with the repository so that the evaluation pipeline can be run the moment
 # the environment works, and your own sample sets are a few hundred kilobytes of text each, so
 # committing them is how they travel to the cluster - see "On the cluster" in README.md. The
-# structures and tables under results/eval/ stay out. An excluded directory is never looked
-# inside, so each level has to be re-included before the files can be.
+# structures and other evaluation tables stay out. An excluded directory is never looked inside,
+# so each level has to be re-included before the files can be.
 results/*
 !results/sequences/
 results/sequences/*
 !results/sequences/*.csv
+!results/eval/
+results/eval/*
+!results/eval/phase3_gru_better_cfg_AcyP/
+results/eval/phase3_gru_better_cfg_AcyP/*
+!results/eval/phase3_gru_better_cfg_AcyP/eval.csv
+!results/eval/phase3_gru_better_cfg_AcyP/summary.csv
+!results/eval/phase3_gru_better_cfg_AcyP/family_scores.csv
+!results/eval/phase3_gru_better_cfg_AcyP/family_validation.csv
 
 # Job logs, but hpc/logs/ itself is kept: LSF opens a job's .out/.err before the script runs, so a
 # missing directory fails the job rather than being created by it, and it has to survive a clone.

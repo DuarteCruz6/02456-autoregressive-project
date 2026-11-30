@@ -38,12 +38,8 @@ class ConditionalMLP(nn.Module):
         self.net = nn.Sequential(*layers)
     
     def forward(self, x, y=None):
-        """Forward pass. If y is None, class embedding is zeroed (unconditional).
+       # Forward pass. If y is None, class embedding is zeroed (unconditional).
         
-        During training with label_dropout, class embedding is randomly dropped,
-        so the model learns both conditional and unconditional generation.
-        """
-        # left-pad so early positions still get a full window
         padded = F.pad(x, (self.context - 1, 0), value=0)
         windows = padded.unfold(dimension=1, size=self.context, step=1)  # (B, T, context)
         tok_feat = one_hot_context(windows)  # (B, T, context * NUM_AA)

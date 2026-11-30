@@ -1,4 +1,4 @@
-"""Transformer with class conditioning for classifier-free guidance."""
+# Transformer with class conditioning for classifier-free guidance.
 
 import torch
 from torch import nn
@@ -30,11 +30,8 @@ class ConditionalTransformerLM(nn.Module):
         self.head = nn.Linear(d_model, vocab_size)
     
     def forward(self, x, y=None):
-        """Forward pass. If y is None, class embedding is zeroed (unconditional).
-        
-        During training with label_dropout, class embedding is randomly dropped,
-        so the model learns both conditional and unconditional generation.
-        """
+        # Forward pass. If y is None, class embedding is zeroed (unconditional).
+
         B, T = x.shape
         
         if T > self.max_len:

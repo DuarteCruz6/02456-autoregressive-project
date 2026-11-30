@@ -1,15 +1,11 @@
-"""Train conditional models with labeled dropout for classifier-free guidance (CFG).
+# Train conditional models with labeled dropout for classifier-free guidance (CFG).
+# Trains with family labels; randomly drops class embedding so the model learns both 
+# conditional and unconditional generation. Saves to runs_conditional/<run_name>/.
 
-    uv run python phase3/train_cfg.py --model conditional_gru
-    uv run python phase3/train_cfg.py --model conditional_transformer --epochs 40 --label-dropout 0.2
-    uv run python phase3/train_cfg.py --model conditional_gru --lr 3e-4 --run-name conditional_gru_lr3e-4
-
-Trains with family labels; randomly drops class embedding so the model learns both 
-conditional and unconditional generation. Saves to runs_conditional/<run_name>/.
-"""
 
 import argparse
 import math
+from copy import deepcopy
 from pathlib import Path
 
 import pandas as pd
@@ -25,7 +21,7 @@ DEFAULTS = dict(epochs=30, batch_size=64, lr=1e-3, dropout=0.1, hidden_dim=256,
 
 
 def model_kwargs(name, *, hidden_dim, num_layers, dropout, num_heads, label_dropout, **ignored):
-    """Translate hyperparameters into each conditional model's constructor arguments."""
+    # Translate hyperparameters into each conditional model's constructor arguments.
     if name == "conditional_transformer":
         return dict(d_model=hidden_dim, num_heads=num_heads, num_layers=num_layers, 
                    dropout=dropout, label_dropout=label_dropout)
@@ -35,7 +31,7 @@ def model_kwargs(name, *, hidden_dim, num_layers, dropout, num_heads, label_drop
 
 
 def run_epoch(model, loader, device, optimizer=None):
-    """One epoch: train if optimizer given, else validate. Returns mean NLL per token."""
+    # One epoch: train if optimizer given, else validate. Returns mean NLL per token.
     training = optimizer is not None
     model.train(training)
     total_nll, total_tokens = 0.0, 0
@@ -61,7 +57,7 @@ def run_epoch(model, loader, device, optimizer=None):
 
 
 def load_model(run_name, out_dir="runs_conditional", device=None):
-    """Rebuild a conditional run's best checkpoint."""
+    # Rebuild a conditional run's best checkpoint.
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     checkpoint = torch.load(Path(out_dir) / run_name / "best.pt", map_location=device)
     model = build_model(checkpoint["model"], checkpoint["vocab_size"], **checkpoint["kwargs"])
@@ -70,22 +66,20 @@ def load_model(run_name, out_dir="runs_conditional", device=None):
 
 
 def load_splits(data_dir="data"):
-    """(train, val) datasets."""
+    # (train, val) datasets.
     data_dir = Path(data_dir)
     return ProteinDataset(data_dir / "train.csv"), ProteinDataset(data_dir / "val.csv")
 
 
 def train_model(name, *, splits=None, run_name=None, out_dir="runs_conditional", device=None, 
                 log=print, **hp):
-    """Train one conditional model. Hyperparameters override DEFAULTS.
-    
-    Saves <out_dir>/<run_name>/best.pt and history.csv.
-    Returns config dict with parameter count, best val loss, and history DataFrame.
-    """
+
     config = {**DEFAULTS, **hp}
     unknown = set(hp) - set(DEFAULTS)
     if unknown:
         raise TypeError(f"unknown hyperparameter(s): {sorted(unknown)}")
+    if config["epochs"] < 1:
+        raise ValueError("epochs must be at least 1")
     
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(config["seed"])
@@ -116,6 +110,8 @@ def train_model(name, *, splits=None, run_name=None, out_dir="runs_conditional",
     for epoch in range(1, config["epochs"] + 1):
         train_nll = run_epoch(model, train_loader, device, optimizer)
         val_nll = run_epoch(model, val_loader, device)
+        if not math.isfinite(val_nll):
+            raise RuntimeError(f"Non-finite validation NLL at epoch {epoch}: {val_nll}")
         ppl = math.exp(val_nll)
         
         history.append(dict(epoch=epoch, train_nll=train_nll, train_ppl=math.exp(train_nll),
@@ -123,13 +119,15 @@ def train_model(name, *, splits=None, run_name=None, out_dir="runs_conditional",
         
         if val_nll < best_val_nll:
             best_val_nll = val_nll
-            best_state = model.state_dict().copy()
+            best_state = deepcopy(model.state_dict())
             best_epoch = epoch
         
         if epoch % 5 == 0 or epoch == 1:
             log(f"  epoch {epoch:3}  train {math.exp(train_nll):6.2f}  val {ppl:6.2f}")
     
     # Save best checkpoint
+    if best_state is None:
+        raise RuntimeError("Training produced no valid validation checkpoint")
     model.load_state_dict(best_state)
     checkpoint = {
         "model": name,
