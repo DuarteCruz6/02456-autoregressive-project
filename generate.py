@@ -10,6 +10,7 @@ import argparse
 
 import torch
 
+from protgen.guidance import residue_lengths
 from protgen.metrics import write_sequences
 from protgen.sampling import sample
 from protgen.training import load_model
@@ -28,10 +29,15 @@ def main():
     torch.manual_seed(args.seed)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model, _ = load_model(args.run, device=device)
-    seqs = sample(model, args.num, temperature=args.temperature, device=device)
+    seqs, tokens = sample(model, args.num, temperature=args.temperature, device=device, return_tokens=True)
+
+    setting = f"{args.run}_T{args.temperature}" # turns several temperatures into one scored file instaed of one per temperature
+    _, has_eos = residue_lengths(tokens)
+    truncated = [not bool(flag) for flag in has_eos.cpu()] # 128-step cap
 
     out = write_sequences(args.out or f"results/sequences/{args.run}.csv",
-                          [{"sequence": s} for s in seqs])
+                          [{"setting": setting, "sequence": s, "seed": args.seed,
+                            "truncated": t} for s, t in zip(seqs, truncated)])
 
     lengths = [len(s) for s in seqs]
     print(f"{len(seqs)} sequences -> {out}")

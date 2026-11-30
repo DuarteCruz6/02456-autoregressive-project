@@ -1,0 +1,18 @@
+# fallback record of the 3-seed architecture re-run
+# to read this file use: pd.read_csv(path, comment="#")
+run,model,seed,split,best_val_nll
+gru_s0,gru,0,val,1.4478014156346102
+gru_s1,gru,1,val,1.4487245236926267
+gru_s2,gru,2,val,1.4340008127771908
+lstm_s0,lstm,0,val,1.4097508420325937
+lstm_s1,lstm,1,val,1.4175338823324826
+lstm_s2,lstm,2,val,1.4089568193526285
+mlp_s0,mlp,0,val,2.2930125513849084
+mlp_s1,mlp,1,val,2.295973823279063
+mlp_s2,mlp,2,val,2.2974063165192677
+rnn_s0,rnn,0,val,1.5088669407086148
+rnn_s1,rnn,1,val,1.4987381973245852
+rnn_s2,rnn,2,val,1.4992807093470848
+transformer_s0,transformer,0,val,1.556478678368392
+transformer_s1,transformer,1,val,1.562527437154819
+transformer_s2,transformer,2,val,1.574168635822211

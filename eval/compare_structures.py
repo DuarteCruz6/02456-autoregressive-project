@@ -102,7 +102,7 @@ def plot(df, profiles, colors, out):
     ax.set_title("C  Fold similarity to the reference set")
 
     handles, labels = axes[1].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="outside upper center", ncol=len(labels), frameon=False, labelcolor=INK2)
+    fig.legend(handles, labels, loc="outside upper center", ncol=min(len(labels), 7), frameon=False, labelcolor=INK2)
     fig.savefig(out, dpi=160)
 
 
@@ -122,8 +122,6 @@ def main():
     args = parser.parse_args()
 
     sets = dict(s.split("=", 1) for s in args.sets)
-    if len(sets) > len(COLORS):
-        parser.error(f"at most {len(COLORS)} sets can be compared in one figure")
     reference = args.reference or next(iter(sets))
     if reference not in sets:
         parser.error(f"--reference {reference!r} is not one of the sets")
@@ -176,7 +174,7 @@ def main():
     (out / "settings.json").write_text(json.dumps({**vars(args), "panel": panel}, indent=2) + "\n")
 
     df.attrs.update(min_length=args.min_length, panel_size=len(panel))
-    plot(df, profiles, dict(zip(sets, COLORS)), out / "comparison.png")
+    plot(df, profiles, dict(zip(sets, itertools.cycle(COLORS))), out / "comparison.png")
 
     print("\n" + summary.to_string(float_format=lambda v: f"{v:.3f}"))
     print(f"\nWrote structures.csv, summary.csv, settings.json and comparison.png to {out}")

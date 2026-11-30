@@ -25,7 +25,12 @@ class TransformerLM(nn.Module):
         self.head = nn.Linear(d_model, vocab_size)
         self.max_len = max_len
 
-    def forward(self, x):
+    @property
+    def hidden_size(self):
+        # width of what features() returns
+        return self.tok_embed.embedding_dim
+
+    def features(self, x):
         T = x.size(1)
         if T > self.max_len:
             raise ValueError(f"sequence length {T} exceeds max_len {self.max_len}")
@@ -34,4 +39,7 @@ class TransformerLM(nn.Module):
         # without this mask position t sees the answer and the loss is meaningless
         mask = nn.Transformer.generate_square_subsequent_mask(T, device=x.device)
         h = self.blocks(h, mask=mask, is_causal=True)
-        return self.head(self.norm(h))
+        return self.norm(h)
+
+    def forward(self, x):
+        return self.head(self.features(x))
