@@ -1,6 +1,17 @@
+import contextlib
+import io
+import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+import torch
 
 from eval.eval_cfg import compare_families
+from eval.score_cfg_judge import join_evaluation, main as score_cfg_main, summarize
+from protgen.models import FamilyHead, build_model
 
 
 class Finder:
@@ -20,6 +31,64 @@ class FamilyProxyTests(unittest.TestCase):
         }
         scores = compare_families(["AAA", "CCC", "D", "X"], finders)
         self.assertEqual(scores["closest"].tolist(), ["AcyP", "tie", "unscorable", "unscorable"])
+
+    def test_judge_summary_keeps_guidance_separate_and_checks_joins(self):
+        samples = pd.DataFrame([
+            dict(id="a", sequence="AAA", target_family="AcyP", guidance=0.0, seed=0),
+            dict(id="b", sequence="CCC", target_family="AcyP", guidance=1.0, seed=0),
+        ])
+        evaluated = pd.DataFrame([
+            dict(id="a", sequence="AAA", mean_plddt=70.0, nearest_identity=0.4, is_unique=True),
+            dict(id="b", sequence="CCC", mean_plddt=80.0, nearest_identity=0.5, is_unique=True),
+        ])
+        joined = join_evaluation(samples, evaluated)
+        joined["p_target_judge"] = [0.2, 0.9]
+        joined["judge_correct"] = [False, True]
+        joined["length"] = [3, 3]
+        cells, summary = summarize(joined)
+        self.assertEqual(cells["w"].tolist(), [-1.0, 0.0])
+        self.assertEqual(summary["mean_p_judge_mean"].tolist(), [0.2, 0.9])
+        evaluated.loc[0, "sequence"] = "DDD"
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            join_evaluation(samples, evaluated)
+        evaluated.loc[0, "sequence"] = "AAA"
+        evaluated.loc[0, "mean_plddt"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "pLDDT"):
+            join_evaluation(samples, evaluated)
+
+    def test_judge_cli_loads_head_and_scores_folded_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runs = root / "runs"
+            (runs / "lstm").mkdir(parents=True)
+            (runs / "judge").mkdir()
+            kwargs = dict(hidden_dim=4, num_layers=1)
+            backbone = build_model("lstm", 23, **kwargs)
+            head = FamilyHead(4, kind="mlp")
+            torch.save(dict(model="lstm", vocab_size=23, kwargs=kwargs,
+                            state_dict=backbone.state_dict()), runs / "lstm" / "best.pt")
+            torch.save(dict(kind="family_head", kwargs=dict(hidden_size=4, kind="mlp"),
+                            state_dict=head.state_dict(), backbone_run="lstm"),
+                       runs / "judge" / "head.pt")
+            samples = pd.DataFrame([
+                dict(id="a", sequence="AAA", target_family="AcyP", guidance=0.0, seed=0),
+                dict(id="b", sequence="CCC", target_family="AcyP", guidance=1.0, seed=0),
+            ])
+            evaluated = pd.DataFrame([
+                dict(id="a", sequence="AAA", mean_plddt=70.0, nearest_identity=0.4, is_unique=True),
+                dict(id="b", sequence="CCC", mean_plddt=80.0, nearest_identity=0.5, is_unique=True),
+            ])
+            samples.to_csv(root / "samples.csv", index=False)
+            evaluated.to_csv(root / "eval.csv", index=False)
+            args = ["score_cfg_judge.py", "--samples", str(root / "samples.csv"),
+                    "--eval", str(root / "eval.csv"), "--runs", str(runs), "--judge", "judge",
+                    "--out", str(root / "output"), "--device", "cpu"]
+            with patch.object(sys, "argv", args), contextlib.redirect_stdout(io.StringIO()):
+                score_cfg_main()
+            summary = pd.read_csv(root / "output" / "judge_summary.csv")
+            self.assertEqual(summary["w"].tolist(), [-1.0, 0.0])
+            self.assertEqual(summary["mean_plddt_mean"].tolist(), [70.0, 80.0])
+            self.assertTrue(summary["mean_p_judge_mean"].between(0, 1).all())
 
 
 if __name__ == "__main__":

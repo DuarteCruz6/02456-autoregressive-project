@@ -17,7 +17,7 @@ GUIDE_COLUMN = "p_target_guide"
 JUDGE_COLUMN = "p_target_judge"
 ARGMAX_COLUMN = "argmax_judge"
 GAP_COLUMN = "gap_a_minus_b"
-CELL_KEYS = ("target_family", "lam", "seed")
+CELL_KEYS = ("target_family", "lam", "w", "seed")
 
 
 def encode_residues(sequences: list[str], *, max_length: int | None = None) -> tuple[Tensor, Tensor]:

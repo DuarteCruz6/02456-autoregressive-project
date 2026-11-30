@@ -12,11 +12,39 @@ import torch
 from phase3 import generate_cfg
 
 
+class PrefixModel(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.prefixes = []
+
+    def forward(self, x):
+        self.prefixes.append(x.clone())
+        logits = torch.full((len(x), x.shape[1], 27), -100.0)
+        conditional = x[:, 0] == 23
+        logits[:, -1, 3] = torch.where(conditional, 20.0, -20.0)
+        logits[:, -1, 4] = torch.where(conditional, -20.0, 20.0)
+        logits[:, -1, 23:] = 100.0
+        return logits
+
+
 def fake_samples(model, num_samples, **kwargs):
     return ["A" * value for value in torch.randint(1, 100, (num_samples,)).tolist()]
 
 
 class GenerateCfgTests(unittest.TestCase):
+    def test_first_token_cfg_uses_matching_prefixes_and_masks_labels(self):
+        tokens = {"family_token_ids": [23, 24, 25], "null_token_id": 26}
+        for scale, expected in ((0.0, "CC"), (1.0, "AA"), (2.0, "AA")):
+            with self.subTest(scale=scale):
+                model = PrefixModel()
+                samples = generate_cfg.sample_guided(model, 1, family_id=0,
+                                                     guidance_scale=scale, max_len=3,
+                                                     first_token=tokens)
+                self.assertEqual(samples, [expected])
+                if scale == 2.0:
+                    self.assertEqual([p[0, 0].item() for p in model.prefixes], [23, 26, 23, 26])
+                    self.assertTrue(torch.equal(model.prefixes[2][:, 1:], model.prefixes[3][:, 1:]))
+
     def run_cli(self, args):
         with patch.object(sys, "argv", ["generate_cfg.py", *args]), \
                 patch.object(generate_cfg, "load_model", return_value=(object(), {})), \
@@ -39,6 +67,7 @@ class GenerateCfgTests(unittest.TestCase):
             self.assertEqual(frame["setting"].nunique(), 4)
             self.assertEqual(set(frame["target_family"]), {"AcyP"})
             self.assertTrue((frame.groupby(["guidance", "seed"]).size() == 3).all())
+            self.assertTrue((frame["w"] == frame["guidance"] - 1).all())
             self.assertEqual(frame.groupby("setting")["guidance"].nunique().max(), 1)
             self.assertEqual(frame.groupby("setting")["seed"].nunique().max(), 1)
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

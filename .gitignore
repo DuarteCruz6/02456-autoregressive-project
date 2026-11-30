@@ -235,6 +235,14 @@ results/eval/phase3_gru_better_cfg_AcyP/*
 !results/eval/phase3_gru_better_cfg_AcyP/summary.csv
 !results/eval/phase3_gru_better_cfg_AcyP/family_scores.csv
 !results/eval/phase3_gru_better_cfg_AcyP/family_validation.csv
+!results/guidance/
+results/guidance/*
+!results/guidance/judge_by_lambda.csv
+!results/guidance/phase3_lstm_first_token_AcyP/
+results/guidance/phase3_lstm_first_token_AcyP/*
+!results/guidance/phase3_lstm_first_token_AcyP/judge_rows.csv
+!results/guidance/phase3_lstm_first_token_AcyP/judge_cells.csv
+!results/guidance/phase3_lstm_first_token_AcyP/judge_summary.csv
 
 # Job logs, but hpc/logs/ itself is kept: LSF opens a job's .out/.err before the script runs, so a
 # missing directory fails the job rather than being created by it, and it has to survive a clone.

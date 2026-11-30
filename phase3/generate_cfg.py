@@ -10,19 +10,22 @@ from pathlib import Path
 from protgen.metrics import write_sequences
 from protgen.models import build_model
 from protgen.data import FAMILIES
+from protgen.data.first_token import condition_prefix
 
 
 def load_model(run_name, out_dir="runs_conditional", device=None):
     """Rebuild a conditional run's best checkpoint."""
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     checkpoint = torch.load(Path(out_dir) / run_name / "best.pt", map_location=device)
+    if checkpoint["model"] == "first_token_lstm" and "first_token" not in checkpoint:
+        raise ValueError("first-token checkpoint is missing its token mapping")
     model = build_model(checkpoint["model"], checkpoint["vocab_size"], **checkpoint["kwargs"])
     model.load_state_dict(checkpoint["state_dict"])
     return model.to(device).eval(), checkpoint
 
 
 def sample_guided(model, num_samples, family_id=None, guidance_scale: float | Sequence[float] = 1.0, max_len=129,
-                 temperature=1.0, device="cpu"):
+                 temperature=1.0, device="cpu", first_token=None):
     """Generate with classifier-free guidance.
     
     guidance_scale = 0.0  → unconditional
@@ -50,7 +53,21 @@ def sample_guided(model, num_samples, family_id=None, guidance_scale: float | Se
             else:
                 scale = guidance_scale
             
-            if family_id is not None:
+            if first_token is not None:
+                token_args = (first_token["family_token_ids"], first_token["null_token_id"])
+                if family_id is None or scale == 0.0:
+                    unconditional = condition_prefix(x, None, *token_args)
+                    logits = model(unconditional)[:, -1] / temperature
+                else:
+                    conditional = condition_prefix(x, y, *token_args)
+                    logits_cond = model(conditional)[:, -1] / temperature
+                    if scale == 1.0:
+                        logits = logits_cond
+                    else:
+                        unconditional = condition_prefix(x, None, *token_args)
+                        logits_uncond = model(unconditional)[:, -1] / temperature
+                        logits = logits_uncond + scale * (logits_cond - logits_uncond)
+            elif family_id is not None:
                 # Conditional logits
                 logits_cond = model(x, y=y)[:, -1] / temperature
                 
@@ -67,6 +84,8 @@ def sample_guided(model, num_samples, family_id=None, guidance_scale: float | Se
             
             # Mask special tokens: never sample <PAD> or <BOS>
             logits[:, [PAD, BOS]] = float("-inf")
+            if first_token is not None:
+                logits[:, [*first_token["family_token_ids"], first_token["null_token_id"]]] = float("-inf")
             # First step: also don't sample <EOS>
             if step == 0:
                 logits[:, EOS] = float("-inf")
@@ -139,17 +158,20 @@ def main():
             p.error(f"output already exists: {out_path}; choose a different --out")
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        model, _ = load_model(args.run, out_dir="runs_conditional", device=device)
+        model, checkpoint = load_model(args.run, out_dir="runs_conditional", device=device)
+        first_token = checkpoint.get("first_token")
         rows = []
         for seed in seeds:
             for scale in scales:
                 torch.manual_seed(seed)
                 seqs = sample_guided(model, num_samples=args.num, family_id=args.family,
-                                     guidance_scale=scale, temperature=args.temperature, device=device)
-                setting = f"cfg_{family_name}_w{scale}_seed{seed}"
+                                     guidance_scale=scale, temperature=args.temperature, device=device,
+                                     first_token=first_token)
+                scale_name = "scale" if first_token is not None else "w"
+                setting = f"cfg_{family_name}_{scale_name}{scale}_seed{seed}"
                 rows.extend({
                     "id": f"{setting}_{i}", "setting": setting, "sequence": sequence,
-                    "target_family": family_name, "guidance": scale, "seed": seed,
+                    "target_family": family_name, "guidance": scale, "w": scale - 1.0, "seed": seed,
                     "temperature": args.temperature, "truncated": len(sequence) == 128,
                 } for i, sequence in enumerate(seqs))
                 print(f"  {setting}: {len(seqs)} sequences", flush=True)
@@ -171,7 +193,8 @@ def main():
         family_id=args.family,
         guidance_scale=args.guidance,
         temperature=args.temperature,
-        device=device
+        device=device,
+        first_token=checkpoint.get("first_token"),
     )
     
     # Determine output file

@@ -23,6 +23,8 @@ def build_model(name, vocab_size, **kwargs):
         return MLPLM(vocab_size, **kwargs)
     if name == "transformer":
         return TransformerLM(vocab_size, **kwargs)
+    if name == "first_token_lstm":
+        return RNNLM(vocab_size, cell="lstm", **kwargs)
     if name == "conditional_mlp":
         return ConditionalMLP(vocab_size, **kwargs)
     if name in ["conditional_rnn", "conditional_gru", "conditional_lstm"]:

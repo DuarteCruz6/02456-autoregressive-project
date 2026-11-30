@@ -15,6 +15,7 @@ from torch.utils.data import DataLoader
 
 from protgen.data import IGNORE_INDEX, ProteinDataset
 from protgen.models import build_model
+from protgen.data.first_token import FirstTokenDataset, condition_prefix
 
 DEFAULTS = dict(epochs=30, batch_size=64, lr=1e-3, dropout=0.1, hidden_dim=256,
                 num_layers=2, num_heads=4, label_dropout=0.15, seed=0)
@@ -22,6 +23,8 @@ DEFAULTS = dict(epochs=30, batch_size=64, lr=1e-3, dropout=0.1, hidden_dim=256,
 
 def model_kwargs(name, *, hidden_dim, num_layers, dropout, num_heads, label_dropout, **ignored):
     # Translate hyperparameters into each conditional model's constructor arguments.
+    if name == "first_token_lstm":
+        return dict(hidden_dim=hidden_dim, num_layers=num_layers, dropout=dropout)
     if name == "conditional_transformer":
         return dict(d_model=hidden_dim, num_heads=num_heads, num_layers=num_layers, 
                    dropout=dropout, label_dropout=label_dropout)
@@ -30,7 +33,7 @@ def model_kwargs(name, *, hidden_dim, num_layers, dropout, num_heads, label_drop
                label_dropout=label_dropout)
 
 
-def run_epoch(model, loader, device, optimizer=None):
+def run_epoch(model, loader, device, optimizer=None, *, first_token=None, label_dropout=0.0):
     # One epoch: train if optimizer given, else validate. Returns mean NLL per token.
     training = optimizer is not None
     model.train(training)
@@ -39,7 +42,13 @@ def run_epoch(model, loader, device, optimizer=None):
         for x, target, y, _ in loader:
             x, target, y = x.to(device), target.to(device), y.to(device)
             
-            logits = model(x, y=y)
+            if first_token is None:
+                logits = model(x, y=y)
+            else:
+                x = condition_prefix(x, y, first_token["family_token_ids"],
+                                     first_token["null_token_id"],
+                                     label_dropout if training else 0.0)
+                logits = model(x)
             loss = F.cross_entropy(logits.flatten(0, 1), target.flatten(),
                                    ignore_index=IGNORE_INDEX, reduction="sum")
             n_tokens = int((target != IGNORE_INDEX).sum())
@@ -65,10 +74,11 @@ def load_model(run_name, out_dir="runs_conditional", device=None):
     return model.to(device).eval(), checkpoint
 
 
-def load_splits(data_dir="data"):
+def load_splits(data_dir="data", *, first_token=False):
     # (train, val) datasets.
     data_dir = Path(data_dir)
-    return ProteinDataset(data_dir / "train.csv"), ProteinDataset(data_dir / "val.csv")
+    dataset = FirstTokenDataset if first_token else ProteinDataset
+    return dataset(data_dir / "train.csv"), dataset(data_dir / "val.csv")
 
 
 def train_model(name, *, splits=None, run_name=None, out_dir="runs_conditional", device=None, 
@@ -80,12 +90,14 @@ def train_model(name, *, splits=None, run_name=None, out_dir="runs_conditional",
         raise TypeError(f"unknown hyperparameter(s): {sorted(unknown)}")
     if config["epochs"] < 1:
         raise ValueError("epochs must be at least 1")
+    if not 0.0 <= config["label_dropout"] <= 1.0:
+        raise ValueError("label_dropout must be between 0 and 1")
     
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(config["seed"])
     
     if splits is None:
-        train_data, val_data = load_splits()
+        train_data, val_data = load_splits(first_token=name == "first_token_lstm")
     else:
         train_data, val_data = splits
     
@@ -94,8 +106,21 @@ def train_model(name, *, splits=None, run_name=None, out_dir="runs_conditional",
     
     run_name = run_name or name
     run_dir = Path(out_dir) / run_name
+    if name == "first_token_lstm" and (run_dir / "best.pt").exists():
+        raise FileExistsError(f"checkpoint already exists: {run_dir / 'best.pt'}")
     run_dir.mkdir(parents=True, exist_ok=True)
     
+    first_token = None
+    if name == "first_token_lstm":
+        if not isinstance(train_data, FirstTokenDataset) or not isinstance(val_data, FirstTokenDataset):
+            raise ValueError("first_token_lstm requires FirstTokenDataset for training and validation")
+        first_token = dict(family_token_ids=train_data.family_token_ids,
+                           null_token_id=train_data.null_token_id)
+        if (train_data.vocab_size != val_data.vocab_size
+                or first_token["family_token_ids"] != val_data.family_token_ids
+                or first_token["null_token_id"] != val_data.null_token_id):
+            raise ValueError("training and validation token mappings must match")
+
     model = build_model(name, train_data.vocab_size, **model_kwargs(name, **config))
     model = model.to(device)
     
@@ -108,8 +133,13 @@ def train_model(name, *, splits=None, run_name=None, out_dir="runs_conditional",
     best_state = None
     
     for epoch in range(1, config["epochs"] + 1):
-        train_nll = run_epoch(model, train_loader, device, optimizer)
-        val_nll = run_epoch(model, val_loader, device)
+        if first_token is None:
+            train_nll = run_epoch(model, train_loader, device, optimizer)
+            val_nll = run_epoch(model, val_loader, device)
+        else:
+            train_nll = run_epoch(model, train_loader, device, optimizer,
+                                  first_token=first_token, label_dropout=config["label_dropout"])
+            val_nll = run_epoch(model, val_loader, device, first_token=first_token)
         if not math.isfinite(val_nll):
             raise RuntimeError(f"Non-finite validation NLL at epoch {epoch}: {val_nll}")
         ppl = math.exp(val_nll)
@@ -138,6 +168,8 @@ def train_model(name, *, splits=None, run_name=None, out_dir="runs_conditional",
         "val_nll": best_val_nll,
         "epoch": best_epoch,
     }
+    if first_token is not None:
+        checkpoint["first_token"] = first_token
     torch.save(checkpoint, run_dir / "best.pt")
     
     # Save history
@@ -163,7 +195,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", required=True, 
-                  choices=["conditional_mlp", "conditional_rnn", "conditional_gru", 
+                  choices=["first_token_lstm", "conditional_mlp", "conditional_rnn", "conditional_gru",
                           "conditional_lstm", "conditional_transformer"])
     p.add_argument("--epochs", type=int, default=DEFAULTS["epochs"])
     p.add_argument("--batch-size", type=int, default=DEFAULTS["batch_size"])
