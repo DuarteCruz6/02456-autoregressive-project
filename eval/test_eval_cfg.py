@@ -10,7 +10,7 @@ import pandas as pd
 import torch
 
 from eval.eval_cfg import compare_families
-from eval.score_cfg_judge import join_evaluation, main as score_cfg_main, summarize
+from eval.score_cfg_judge import UnguidedCfg, join_evaluation, main as score_cfg_main, summarize
 from protgen.judge_metrics import judge_probabilities
 from protgen.models import FamilyHead, build_model
 
@@ -35,6 +35,20 @@ class FamilyProxyTests(unittest.TestCase):
 
         with self.assertRaisesRegex(TypeError, "backbone features must return a tensor"):
             judge_probabilities(FamilyHead(4), InvalidBackbone(), ["AAA"], device="cpu")
+
+    def test_unguided_nll_feeds_null_prefix_and_keeps_residues(self):
+        class RecordingModel(torch.nn.Module):
+            def forward(self, x):
+                self.inputs.append(x.clone())
+                return torch.zeros(len(x), x.shape[1], 27)
+
+        model = RecordingModel()
+        model.inputs = []
+        wrapped = UnguidedCfg(model, {"family_token_ids": [23, 24, 25], "null_token_id": 26})
+        batch = torch.tensor([[1, 3, 4, 2], [1, 5, 6, 2]])
+        wrapped(batch)
+        self.assertEqual(model.inputs[0][:, 0].tolist(), [26, 26])
+        self.assertTrue(torch.equal(model.inputs[0][:, 1:], batch[:, 1:]))
 
     def test_closest_ties_and_unscorable_are_distinct(self):
         finders = {

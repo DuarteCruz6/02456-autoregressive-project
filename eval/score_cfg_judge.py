@@ -5,9 +5,24 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
 
-from protgen.judge_metrics import cell_metrics, score_sequences
-from protgen.training import load_head
+from protgen.data.first_token import condition_prefix
+from protgen.judge_metrics import cell_metrics, score_sequences, sequence_nll
+from protgen.models import build_model
+from protgen.training import load_head, resolve_device
+
+
+class UnguidedCfg(torch.nn.Module):
+    # the CFG generator's unconditional branch: the null first token replaces BOS
+    def __init__(self, model, first_token):
+        super().__init__()
+        self.model = model
+        self.first_token = first_token
+
+    def forward(self, x):
+        prefix = condition_prefix(x, None, self.first_token["family_token_ids"], self.first_token["null_token_id"])
+        return self.model(prefix)
 
 
 def join_evaluation(samples, evaluated):
@@ -53,6 +68,8 @@ def summarize(scored):
                "nearest_identity_median", "frac_unique"]
     if "truncated_rate" in cells:
         metrics.append("truncated_rate")
+    if "mean_nll_theta" in cells:
+        metrics.append("mean_nll_theta")
     grouped = cells.groupby(["target_family", "w"])[metrics]
     summary = grouped.mean().add_suffix("_mean").join(grouped.std(ddof=1).add_suffix("_std"))
     summary["n_seeds"] = grouped.size()
@@ -69,6 +86,8 @@ def main():
     parser.add_argument("--out", required=True, help="directory for judge results")
     parser.add_argument("--judge", default="lstm_s0_head_judge_s7")
     parser.add_argument("--runs", default="runs")
+    parser.add_argument("--cfg-run", default=None,
+                        help="conditional run under runs_conditional/ whose unguided NLL is added as nll_theta")
     parser.add_argument("--device", default=None)
     args = parser.parse_args()
 
@@ -82,6 +101,16 @@ def main():
         raise FileExistsError(f"refusing to overwrite judge results: {existing}")
     head, backbone, _ = load_head(args.judge, out_dir=args.runs, device=args.device)
     scored = score_sequences(joined, head, backbone, device=args.device)
+    if args.cfg_run is not None:
+        device = resolve_device(args.device)
+        checkpoint = torch.load(Path("runs_conditional") / args.cfg_run / "best.pt", map_location=device)
+        first_token = checkpoint.get("first_token")
+        if first_token is None:
+            raise ValueError(f"{args.cfg_run} has no first-token mapping; cannot compute its unguided NLL")
+        model = build_model(checkpoint["model"], checkpoint["vocab_size"], **checkpoint["kwargs"])
+        model.load_state_dict(checkpoint["state_dict"])
+        scored["nll_theta"] = sequence_nll(UnguidedCfg(model.to(device), first_token),
+                                           scored["sequence"].astype(str).tolist(), device=device)
     cells, summary = summarize(scored)
     out.mkdir(parents=True, exist_ok=True)
     for frame, path in zip((scored, cells, summary), paths):

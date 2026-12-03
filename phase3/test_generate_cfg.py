@@ -27,6 +27,17 @@ class PrefixModel(torch.nn.Module):
         return logits
 
 
+class BranchModel(torch.nn.Module):
+    # Residue A (token 3) is favoured unconditionally and C (token 4) under the conditional branch,
+    # so guidance past w=0 extrapolates away from A and only the mixing formula produces C.
+    def forward(self, x, y=None):
+        conditional = torch.ones(len(x), dtype=torch.bool) if y is not None else x[:, 0] == 23
+        logits = torch.full((len(x), x.shape[1], 27), -1000.0)
+        logits[:, -1, 3] = torch.where(conditional, 100.0, 300.0)
+        logits[:, -1, 4] = 0.0
+        return logits
+
+
 def fake_samples(model, num_samples, **kwargs):
     return ["A" * value for value in torch.randint(1, 100, (num_samples,)).tolist()]
 
@@ -44,6 +55,15 @@ class GenerateCfgTests(unittest.TestCase):
                 if scale == 2.0:
                     self.assertEqual([p[0, 0].item() for p in model.prefixes], [23, 26, 23, 26])
                     self.assertTrue(torch.equal(model.prefixes[2][:, 1:], model.prefixes[3][:, 1:]))
+
+    def test_guidance_mixes_unconditional_and_conditional_logits_on_both_paths(self):
+        tokens = {"family_token_ids": [23, 24, 25], "null_token_id": 26}
+        for path, extra in (("first_token", {"first_token": tokens}), ("class_embedding", {})):
+            for scale, expected in ((0.0, "AA"), (1.0, "AA"), (2.0, "CC")):
+                with self.subTest(path=path, scale=scale):
+                    samples = generate_cfg.sample_guided(BranchModel(), 1, family_id=0,
+                                                         guidance_scale=scale, max_len=3, **extra)
+                    self.assertEqual(samples, [expected])
 
     def run_cli(self, args):
         with patch.object(sys, "argv", ["generate_cfg.py", *args]), \
